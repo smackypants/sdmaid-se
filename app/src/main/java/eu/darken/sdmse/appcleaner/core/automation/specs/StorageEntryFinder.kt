@@ -163,48 +163,59 @@ class StorageEntryFinder @Inject constructor(
         val matches = host.waitForWindowRoot().crawl()
             .map { it.node }
             .filter { storageFilter(it) }
-            .toList()
+            .toMutableList()
+
         log(TAG, if (matches.size > 1) WARN else DEBUG) { "Got ${matches.size} matches" }
         matches.forEachIndexed { index, nodeInfo -> log(TAG) { "#$index - ${nodeInfo.toStringShort()}" } }
 
-        val sanityChecked = matches.toMutableList()
-
         // Siblings in storage entry
-        if (sanityChecked.size == 2) {
-            val first = sanityChecked[0]
-            val second = sanityChecked[1]
+        if (matches.size == 2) {
+            val first = matches[0]
+            val second = matches[1]
             if (first.parent == second.parent) {
                 log(TAG, WARN) { "Double match on entry summary, removing summary: ${second.toStringShort()}" }
-                sanityChecked.remove(second)
+                matches.remove(second)
             }
         }
 
         // In some multipane layouts the "Storage" text can appear in the left menu pane
         // If we find out that our matched node has the wrong parent, then it's a false positive
-        // crawl():------6: className=android.widget.LinearLayout, text='null', isClickable=false, isEnabled=true, viewIdResourceName=com.android.settings:id/ll_landleft, pkgName=com.android.settings, identity=75f034b
-        // crawl():----------------16: className=android.widget.TextView, text='Speicher', isClickable=false, isEnabled=true, viewIdResourceName=android:id/title, pkgName=com.android.settings, identity=8aa3292
-        // On a Lenovo M10 Plus we identify the panes
-        // Left pane (main menu) has parent: com.android.settings:id/ll_landleft
-        // Right pane (app setting details) has parent: com.android.settings:id/ll_landright
-        // Also see https://github.com/d4rken-org/sdmaid-se/issues/1720
-        sanityChecked.removeIf { node ->
+        matches.removeIf { node ->
             if (matches.size < 2) return@removeIf false
             val remove = node.findParentOrNull(maxNesting = 11) { parent ->
-                setOf("ll_landleft", "left_fragment").any { parent.idContains(it) }
+                setOf(
+                    // crawl():------6: className=android.widget.LinearLayout, text='null', isClickable=false, isEnabled=true, viewIdResourceName=com.android.settings:id/ll_landleft, pkgName=com.android.settings, identity=75f034b
+                    // crawl():----------------16: className=android.widget.TextView, text='Speicher', isClickable=false, isEnabled=true, viewIdResourceName=android:id/title, pkgName=com.android.settings, identity=8aa3292
+                    // On a Lenovo M10 Plus we identify the panes
+                    // Left pane (main menu) has parent: com.android.settings:id/ll_landleft
+                    // Right pane (app setting details) has parent: com.android.settings:id/ll_landright
+                    "ll_landleft",
+                    // See https://github.com/d4rken-org/sdmaid-se/issues/1720
+                    "left_fragment"
+                ).any { parent.idContains(it) }
             } != null
             if (remove) log(TAG, WARN) { "Removed false-positive left pane entry by ID: $node" }
             remove
         }
 
-        sanityChecked.removeIf { node ->
-            if (matches.size < 2) return@removeIf false
-            val remove = determinePane(node) == ACSNodePaneState.LEFT
-            if (remove) log(TAG, WARN) { "Removed false-positive left pane by position: $node" }
-            remove
+        val metrics = host.service.resources.displayMetrics
+        val widthDp = metrics.widthPixels / metrics.density
+        val isLargeScreen = widthDp >= 600
+        log(TAG) { "PanePosition: widthDp=$widthDp isLargeScreen=$isLargeScreen" }
 
+        if (isLargeScreen) {
+            matches.removeIf { node ->
+                if (matches.size < 2) return@removeIf false
+                log(TAG) { "PanePosition: Checking $node" }
+                val gp = node.parent?.parent
+                log(TAG) { "PanePosition: Grand-Parent is $gp" }
+                val remove = gp?.let { determinePane(it) == ACSNodePaneState.LEFT } ?: false
+                if (remove) log(TAG, WARN) { "Removed false-positive left pane by position: $node" }
+                remove
+            }
         }
 
-        sanityChecked.firstOrNull()
+        matches.firstOrNull()
     }
 
     enum class ACSNodePaneState {
